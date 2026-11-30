@@ -1,5 +1,5 @@
 === Gatiki Speed Optimizer ===
-Phiên bản: 1.2.0
+Phiên bản: 1.3.0
 
 Plugin tự kiểm tra bản mới từ https://github.com/achulquan/gatiki-speed-optimizer/releases
 Khi có bản mới, trang Plugin trong WP-Admin sẽ tự hiện nút "Cập nhật ngay".
@@ -26,6 +26,12 @@ TÍNH NĂNG
 - Tuỳ chọn tắt XML-RPC để giảm traffic rác từ bot dò quét.
 - Tự "hâm nóng" lại cache trang chủ + bài vừa sửa ngay sau khi xoá cache, để
   khách truy cập đầu tiên sau khi admin sửa bài không phải chờ tạo cache mới.
+- Tự hâm nóng cache trang chủ mỗi 15 phút qua WP-Cron, cache gần như không bao
+  giờ "nguội".
+- Tự tạo thêm bản .webp (nhẹ hơn 25-35%) cho ảnh tải lên mới, kèm .htaccess tự
+  phục vụ .webp cho trình duyệt hỗ trợ.
+- Công cụ dò và dọn các bản cài "Gatiki Speed Optimizer" cũ hơn còn sót lại
+  (ví dụ cài tay trước khi có cơ chế tự cập nhật), ngay trong trang Cài đặt.
 
 CỐ Ý KHÔNG LÀM
 Plugin này KHÔNG gộp, nén hay trì hoãn (defer) file JS/CSS của theme và plugin
