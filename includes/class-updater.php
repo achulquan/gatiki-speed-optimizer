@@ -19,13 +19,34 @@ class GSO_Updater {
 
 		add_filter( 'pre_set_site_transient_update_plugins', array( $this, 'check_for_update' ) );
 		add_filter( 'plugins_api', array( $this, 'plugins_api' ), 10, 3 );
-		add_filter( 'upgrader_source_selection', array( $this, 'fix_source_folder_name' ), 10, 4 );
+	}
+
+	/**
+	 * Tìm asset .zip đính kèm trong release (đã đóng gói sẵn đúng tên thư mục
+	 * "gatiki-speed-optimizer/"), thay vì dùng zip nguồn tự động của GitHub
+	 * (zipball) — zip đó giải nén ra thư mục tên khác, dễ gây lỗi "Tập tin của
+	 * plugin không tồn tại" khi WordPress không tìm thấy đúng cấu trúc.
+	 */
+	private function get_zip_asset_url( $release ) {
+		if ( empty( $release->assets ) || ! is_array( $release->assets ) ) {
+			return null;
+		}
+		foreach ( $release->assets as $asset ) {
+			if ( ! empty( $asset->browser_download_url ) && preg_match( '/\.zip$/i', $asset->name ) ) {
+				return $asset->browser_download_url;
+			}
+		}
+		return null;
 	}
 
 	private function get_latest_release() {
-		$cached = get_transient( 'gso_latest_release' );
-		if ( false !== $cached ) {
-			return $cached;
+		// Khi bạn bấm "Kiểm tra lại" (force-check) trong trang Plugin, bỏ qua cache để lấy dữ liệu mới nhất ngay.
+		$force = isset( $_GET['force-check'] );
+		if ( ! $force ) {
+			$cached = get_transient( 'gso_latest_release' );
+			if ( false !== $cached ) {
+				return $cached;
+			}
 		}
 
 		$response = wp_remote_get(
@@ -58,6 +79,11 @@ class GSO_Updater {
 			return $transient;
 		}
 
+		$package_url = $this->get_zip_asset_url( $release );
+		if ( ! $package_url ) {
+			return $transient; // Chưa có file .zip đính kèm trong release, không đề nghị cập nhật.
+		}
+
 		$remote_version  = ltrim( $release->tag_name, 'v' );
 		$current_version = $transient->checked[ $this->plugin_basename ] ?? GSO_VERSION;
 
@@ -67,7 +93,7 @@ class GSO_Updater {
 			$item->plugin      = $this->plugin_basename;
 			$item->new_version = $remote_version;
 			$item->url         = 'https://github.com/' . self::GITHUB_REPO;
-			$item->package     = $release->zipball_url; // GitHub tự đóng gói kèm 1 thư mục gốc duy nhất.
+			$item->package     = $package_url;
 			$item->tested      = get_bloginfo( 'version' );
 
 			$transient->response[ $this->plugin_basename ] = $item;
@@ -95,27 +121,11 @@ class GSO_Updater {
 		$info->sections       = array(
 			'description' => ! empty( $release->body ) ? wpautop( esc_html( $release->body ) ) : 'Xem chi tiết trên GitHub.',
 		);
-		$info->download_link  = $release->zipball_url;
+		$package_url = $this->get_zip_asset_url( $release );
+		if ( $package_url ) {
+			$info->download_link = $package_url;
+		}
 
 		return $info;
-	}
-
-	/**
-	 * Zip của GitHub giải nén ra thư mục tên kiểu "achulquan-gatiki-speed-optimizer-xxxxx".
-	 * Đổi lại đúng tên "gatiki-speed-optimizer" để WordPress ghi đè đúng chỗ, không tạo bản trùng.
-	 */
-	public function fix_source_folder_name( $source, $remote_source, $upgrader, $args ) {
-		global $wp_filesystem;
-
-		if ( empty( $args['plugin'] ) || $this->plugin_basename !== $args['plugin'] ) {
-			return $source;
-		}
-
-		$target = trailingslashit( $remote_source ) . 'gatiki-speed-optimizer/';
-		if ( $wp_filesystem->move( $source, $target ) ) {
-			return $target;
-		}
-
-		return $source;
 	}
 }
