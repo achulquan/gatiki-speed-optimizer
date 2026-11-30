@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Gatiki Speed Optimizer
  * Description: Plugin tối ưu tốc độ gọn nhẹ: cache toàn trang, cache header cho file tĩnh, tắt Heartbeat/emoji không cần thiết, dọn database. Không gộp/nén JS-CSS để tránh xung đột với Tutor LMS và các plugin khác.
- * Version: 1.3.0
+ * Version: 1.3.1
  * Author: Gatiki
  * Text Domain: gatiki-speed-optimizer
  */
@@ -11,7 +11,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'GSO_VERSION', '1.3.0' );
+define( 'GSO_VERSION', '1.3.1' );
 define( 'GSO_PLUGIN_FILE', __FILE__ );
 define( 'GSO_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'GSO_CACHE_DIR', WP_CONTENT_DIR . '/cache/gatiki-speed/' );
