@@ -35,6 +35,70 @@ class GSO_Misc_Optimizations {
 		if ( ! empty( $options['preconnect_domains'] ) ) {
 			add_action( 'wp_head', array( $this, 'print_preconnect' ), 1 );
 		}
+		if ( ! empty( $options['cache_warmup_enabled'] ) ) {
+			add_action( 'gso_cache_warmup', array( $this, 'warmup_cache' ) );
+		}
+		if ( ! empty( $options['enable_webp'] ) ) {
+			add_filter( 'wp_generate_attachment_metadata', array( $this, 'generate_webp_versions' ), 10, 2 );
+		}
+	}
+
+	/**
+	 * Chạy mỗi 15 phút qua WP-Cron: tự ghé lại trang chủ để tạo sẵn cache mới
+	 * trước khi bản cũ hết hạn, nhờ vậy khách không bao giờ là người "chờ" cache
+	 * được tạo — luôn thấy bản đã cache sẵn.
+	 */
+	public function warmup_cache() {
+		wp_remote_get( home_url( '/' ), array(
+			'blocking'  => false,
+			'timeout'   => 5,
+			'sslverify' => false,
+		) );
+	}
+
+	/**
+	 * Tự tạo thêm bản .webp (nhẹ hơn jpg/png 25-35%) cho mỗi ảnh mới tải lên,
+	 * dùng engine ảnh sẵn có của WordPress (GD/Imagick). Chỉ áp dụng cho ảnh
+	 * tải lên SAU KHI bật tính năng này — ảnh cũ giữ nguyên.
+	 */
+	public function generate_webp_versions( $metadata, $attachment_id ) {
+		if ( empty( $metadata['file'] ) ) {
+			return $metadata;
+		}
+		$upload_dir = wp_upload_dir();
+		$full_path  = trailingslashit( $upload_dir['basedir'] ) . $metadata['file'];
+		$base_dir   = trailingslashit( dirname( $full_path ) );
+
+		$files = array( basename( $full_path ) );
+		if ( ! empty( $metadata['sizes'] ) && is_array( $metadata['sizes'] ) ) {
+			foreach ( $metadata['sizes'] as $size ) {
+				if ( ! empty( $size['file'] ) ) {
+					$files[] = $size['file'];
+				}
+			}
+		}
+
+		foreach ( array_unique( $files ) as $file ) {
+			$path = $base_dir . $file;
+			if ( ! file_exists( $path ) ) {
+				continue;
+			}
+			$ext = strtolower( pathinfo( $path, PATHINFO_EXTENSION ) );
+			if ( ! in_array( $ext, array( 'jpg', 'jpeg', 'png' ), true ) ) {
+				continue;
+			}
+			$webp_path = preg_replace( '/\.(jpe?g|png)$/i', '.webp', $path );
+			if ( file_exists( $webp_path ) ) {
+				continue;
+			}
+			$editor = wp_get_image_editor( $path );
+			if ( is_wp_error( $editor ) ) {
+				continue;
+			}
+			$editor->save( $webp_path, 'image/webp' );
+		}
+
+		return $metadata;
 	}
 
 	/**

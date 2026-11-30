@@ -10,6 +10,7 @@ class GSO_Admin {
 		add_action( 'admin_init', array( $this, 'register_settings' ) );
 		add_action( 'admin_post_gso_purge_cache', array( $this, 'handle_purge_cache' ) );
 		add_action( 'admin_post_gso_db_cleanup', array( $this, 'handle_db_cleanup' ) );
+		add_action( 'admin_post_gso_cleanup_duplicates', array( $this, 'handle_cleanup_duplicates' ) );
 		add_action( 'admin_bar_menu', array( $this, 'add_admin_bar_button' ), 100 );
 	}
 
@@ -40,8 +41,10 @@ class GSO_Admin {
 		$output['clean_head']             = ! empty( $input['clean_head'] ) ? 1 : 0;
 		$output['disable_xmlrpc']         = ! empty( $input['disable_xmlrpc'] ) ? 1 : 0;
 		$output['preconnect_domains']     = isset( $input['preconnect_domains'] ) ? sanitize_textarea_field( $input['preconnect_domains'] ) : '';
+		$output['cache_warmup_enabled']   = ! empty( $input['cache_warmup_enabled'] ) ? 1 : 0;
+		$output['enable_webp']            = ! empty( $input['enable_webp'] ) ? 1 : 0;
 
-		self::sync_htaccess( $output['browser_cache_htaccess'], $output['enable_gzip'] );
+		self::sync_htaccess( $output['browser_cache_htaccess'], $output['enable_gzip'], $output['enable_webp'] );
 
 		GSO_Page_Cache::clear_all();
 
@@ -54,11 +57,12 @@ class GSO_Admin {
 	 * Public static để activation hook trong file chính gọi được luôn, áp dụng
 	 * đúng giá trị mặc định ngay khi kích hoạt plugin, không cần đợi bạn bấm Lưu.
 	 */
-	public static function sync_htaccess( $expires_enabled = null, $gzip_enabled = null ) {
-		if ( null === $expires_enabled || null === $gzip_enabled ) {
+	public static function sync_htaccess( $expires_enabled = null, $gzip_enabled = null, $webp_enabled = null ) {
+		if ( null === $expires_enabled || null === $gzip_enabled || null === $webp_enabled ) {
 			$options         = gso_get_options();
 			$expires_enabled = $options['browser_cache_htaccess'];
 			$gzip_enabled    = $options['enable_gzip'];
+			$webp_enabled    = $options['enable_webp'];
 		}
 		if ( ! function_exists( 'get_home_path' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/misc.php';
@@ -97,6 +101,21 @@ class GSO_Admin {
 			) );
 		}
 
+		if ( $webp_enabled ) {
+			$rules = array_merge( $rules, array(
+				'<IfModule mod_rewrite.c>',
+				'RewriteEngine On',
+				'RewriteCond %{HTTP_ACCEPT} image/webp',
+				'RewriteCond %{REQUEST_FILENAME} (.+)\.(jpe?g|png)$',
+				'RewriteCond %1.webp -f',
+				'RewriteRule ^(.+)\.(jpe?g|png)$ $1.webp [T=image/webp,E=accept:1,L]',
+				'</IfModule>',
+				'<IfModule mod_headers.c>',
+				'Header append Vary Accept env=REDIRECT_accept',
+				'</IfModule>',
+			) );
+		}
+
 		// insert_with_markers với mảng rỗng sẽ tự gỡ khối đánh dấu cũ (nếu có).
 		insert_with_markers( $htaccess_file, $marker, $rules );
 	}
@@ -120,6 +139,61 @@ class GSO_Admin {
 		GSO_Page_Cache::clear_all();
 		wp_remote_get( home_url( '/' ), array( 'blocking' => false, 'timeout' => 1, 'sslverify' => false ) );
 		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
+	}
+
+	/**
+	 * Dò các thư mục plugin khác cũng là "Gatiki Speed Optimizer" nhưng bản cũ
+	 * hơn đang chạy (ví dụ còn sót lại bản 1.0.0 cài tay trước khi có cơ chế
+	 * tự cập nhật) để bạn dọn đi cho gọn, không bị liệt kê trùng tên trong
+	 * danh sách Plugin.
+	 */
+	private function find_duplicate_plugins() {
+		if ( ! function_exists( 'get_plugins' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+		$all     = get_plugins();
+		$own_dir = dirname( plugin_basename( GSO_PLUGIN_FILE ) );
+		$dups    = array();
+		foreach ( $all as $path => $data ) {
+			if ( dirname( $path ) === $own_dir ) {
+				continue;
+			}
+			if ( ! empty( $data['Name'] ) && 'Gatiki Speed Optimizer' === $data['Name']
+				&& ! empty( $data['Version'] ) && version_compare( $data['Version'], GSO_VERSION, '<' ) ) {
+				$dups[ $path ] = $data['Version'];
+			}
+		}
+		return $dups;
+	}
+
+	public function handle_cleanup_duplicates() {
+		check_admin_referer( 'gso_cleanup_duplicates' );
+		if ( ! current_user_can( 'delete_plugins' ) ) {
+			wp_die( 'Không đủ quyền.' );
+		}
+		if ( ! function_exists( 'delete_plugins' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+		if ( ! class_exists( 'WP_Filesystem_Base' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+		}
+
+		$paths  = array_keys( $this->find_duplicate_plugins() );
+		$result = 'none';
+		if ( ! empty( $paths ) ) {
+			foreach ( $paths as $p ) {
+				if ( is_plugin_active( $p ) ) {
+					deactivate_plugins( $p );
+				}
+			}
+			$deleted = delete_plugins( $paths );
+			$result  = is_wp_error( $deleted ) ? 'error' : 'ok';
+			if ( is_wp_error( $deleted ) ) {
+				set_transient( 'gso_cleanup_error', $deleted->get_error_message(), MINUTE_IN_SECONDS );
+			}
+		}
+		wp_safe_redirect( add_query_arg( 'gso_cleanup', $result, admin_url( 'options-general.php?page=gatiki-speed-optimizer' ) ) );
 		exit;
 	}
 
@@ -152,6 +226,7 @@ class GSO_Admin {
 		}
 		$o = gso_get_options();
 		$cached_count = GSO_Page_Cache::count_cached_files();
+		$dups = $this->find_duplicate_plugins();
 		?>
 		<div class="wrap">
 			<h1>Gatiki Speed Optimizer</h1>
@@ -162,6 +237,20 @@ class GSO_Admin {
 			<?php endif; ?>
 			<?php if ( isset( $_GET['gso_cleaned'] ) ) : ?>
 				<div class="notice notice-success"><p>Đã dọn database xong.</p></div>
+			<?php endif; ?>
+			<?php if ( isset( $_GET['gso_cleanup'] ) ) : ?>
+				<?php if ( 'ok' === $_GET['gso_cleanup'] ) : ?>
+					<div class="notice notice-success"><p>Đã xoá bản plugin trùng cũ.</p></div>
+				<?php elseif ( 'error' === $_GET['gso_cleanup'] ) : ?>
+					<div class="notice notice-error"><p>Không xoá được: <?php echo esc_html( get_transient( 'gso_cleanup_error' ) ); ?>. Có thể host yêu cầu xoá qua FTP/cPanel.</p></div>
+				<?php endif; ?>
+			<?php endif; ?>
+
+			<?php if ( ! empty( $dups ) ) : ?>
+				<div class="notice notice-warning">
+					<p>Phát hiện <?php echo count( $dups ); ?> bản cài "Gatiki Speed Optimizer" cũ hơn còn sót lại (<?php echo esc_html( implode( ', ', $dups ) ); ?>).
+					<a class="button button-secondary" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=gso_cleanup_duplicates' ), 'gso_cleanup_duplicates' ) ); ?>">Dọn bản trùng</a></p>
+				</div>
 			<?php endif; ?>
 
 			<h2>Trạng thái cache</h2>
@@ -231,6 +320,20 @@ class GSO_Admin {
 						<td>
 							<label><input type="checkbox" name="gso_options[limit_post_revisions]" value="1" <?php checked( $o['limit_post_revisions'], 1 ); ?> /> Giữ tối đa
 								<input type="number" min="1" name="gso_options[max_post_revisions]" value="<?php echo esc_attr( $o['max_post_revisions'] ); ?>" class="small-text" /> bản mỗi bài</label>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Tự hâm nóng cache</th>
+						<td>
+							<label><input type="checkbox" name="gso_options[cache_warmup_enabled]" value="1" <?php checked( $o['cache_warmup_enabled'], 1 ); ?> /> Cứ 15 phút tự ghé lại trang chủ để tạo sẵn cache mới</label>
+							<p class="description">Nhờ vậy cache gần như không bao giờ "nguội" — khách luôn thấy bản đã cache sẵn thay vì phải chờ tạo mới.</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Tự chuyển ảnh sang WebP</th>
+						<td>
+							<label><input type="checkbox" name="gso_options[enable_webp]" value="1" <?php checked( $o['enable_webp'], 1 ); ?> /> Tạo thêm bản .webp (nhẹ hơn 25-35%) cho mỗi ảnh tải lên mới</label>
+							<p class="description">Chỉ áp dụng cho ảnh tải lên sau khi bật — ảnh cũ trong thư viện không bị ảnh hưởng. Cần máy chủ hỗ trợ GD/Imagick có WebP (hầu hết hosting hiện nay đều có).</p>
 						</td>
 					</tr>
 				</table>
