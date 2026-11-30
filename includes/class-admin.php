@@ -253,6 +253,33 @@ class GSO_Admin {
 				</div>
 			<?php endif; ?>
 
+			<h2>Chẩn đoán cập nhật tự động</h2>
+			<?php
+			$diag = class_exists( 'GSO_Updater' ) ? GSO_Updater::diagnose() : null;
+			if ( $diag ) :
+				if ( ! $diag['connected'] ) :
+					?>
+					<p style="color:#b32d2e;">Không kết nối được tới GitHub để kiểm tra bản mới. Lỗi: <code><?php echo esc_html( $diag['error'] ); ?></code></p>
+					<p class="description">Nếu lỗi liên quan "cURL error" hoặc "timeout", nhiều khả năng host đang chặn kết nối ra ngoài tới api.github.com — cần liên hệ nhà cung cấp hosting để mở.</p>
+					<?php
+				else :
+					?>
+					<p>
+						Phiên bản đang chạy: <strong><?php echo esc_html( $diag['current_version'] ); ?></strong> (thư mục: <code><?php echo esc_html( $diag['plugin_basename'] ); ?></code>)<br>
+						Bản mới nhất trên GitHub: <strong><?php echo esc_html( $diag['remote_version'] ); ?></strong><br>
+						Có file .zip đính kèm: <?php echo $diag['has_zip_asset'] ? 'Có' : 'KHÔNG (cần đính kèm zip vào release)'; ?><br>
+						Kết luận:
+						<?php if ( $diag['update_available'] ) : ?>
+							<strong style="color:#2271b1;">Có bản cập nhật mới — nếu trang Plugin chưa hiện nút, vào Dashboard → Cập nhật bấm "Kiểm tra lại".</strong>
+						<?php else : ?>
+							<strong>Đang chạy bản mới nhất, không có gì để cập nhật.</strong>
+						<?php endif; ?>
+					</p>
+					<?php
+				endif;
+			endif;
+			?>
+
 			<h2>Trạng thái cache</h2>
 			<p>Đang lưu <strong><?php echo esc_html( $cached_count ); ?></strong> trang trong cache.
 				<a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=gso_purge_cache' ), 'gso_purge_cache' ) ); ?>">Xoá cache ngay</a>

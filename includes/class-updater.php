@@ -27,7 +27,7 @@ class GSO_Updater {
 	 * (zipball) — zip đó giải nén ra thư mục tên khác, dễ gây lỗi "Tập tin của
 	 * plugin không tồn tại" khi WordPress không tìm thấy đúng cấu trúc.
 	 */
-	private function get_zip_asset_url( $release ) {
+	private static function get_zip_asset_url( $release ) {
 		if ( empty( $release->assets ) || ! is_array( $release->assets ) ) {
 			return null;
 		}
@@ -49,6 +49,23 @@ class GSO_Updater {
 			}
 		}
 
+		$result = self::fetch_latest_release_raw();
+		if ( is_wp_error( $result ) ) {
+			set_transient( 'gso_latest_release', null, 15 * MINUTE_IN_SECONDS );
+			return null;
+		}
+
+		// Giữ cache 6 tiếng để tránh gọi API GitHub quá thường xuyên (giới hạn 60 lần/giờ cho repo public).
+		set_transient( 'gso_latest_release', $result, 6 * HOUR_IN_SECONDS );
+
+		return $result;
+	}
+
+	/**
+	 * Gọi thẳng GitHub API, không qua cache. Dùng chung cho check_for_update()
+	 * và công cụ chẩn đoán trên trang Cài đặt.
+	 */
+	private static function fetch_latest_release_raw() {
 		$response = wp_remote_get(
 			'https://api.github.com/repos/' . self::GITHUB_REPO . '/releases/latest',
 			array(
@@ -57,16 +74,49 @@ class GSO_Updater {
 			)
 		);
 
-		if ( is_wp_error( $response ) || 200 !== wp_remote_retrieve_response_code( $response ) ) {
-			set_transient( 'gso_latest_release', null, 15 * MINUTE_IN_SECONDS );
-			return null;
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+		$code = wp_remote_retrieve_response_code( $response );
+		if ( 200 !== $code ) {
+			return new WP_Error( 'gso_http_' . $code, 'GitHub trả về mã ' . $code . ': ' . wp_remote_retrieve_body( $response ) );
+		}
+		$data = json_decode( wp_remote_retrieve_body( $response ) );
+		if ( empty( $data->tag_name ) ) {
+			return new WP_Error( 'gso_bad_json', 'Không đọc được dữ liệu release hợp lệ từ GitHub.' );
+		}
+		return $data;
+	}
+
+	/**
+	 * Chẩn đoán đầy đủ, không qua cache: dùng để hiển thị trong trang Cài đặt
+	 * khi admin không thấy nút "Cập nhật ngay" xuất hiện như mong đợi.
+	 */
+	public static function diagnose() {
+		$info = array(
+			'current_version'  => GSO_VERSION,
+			'plugin_basename'   => plugin_basename( GSO_PLUGIN_FILE ),
+			'connected'         => false,
+			'error'             => '',
+			'remote_tag'        => '',
+			'remote_version'    => '',
+			'has_zip_asset'     => false,
+			'update_available'  => false,
+		);
+
+		$release = self::fetch_latest_release_raw();
+		if ( is_wp_error( $release ) ) {
+			$info['error'] = $release->get_error_message();
+			return $info;
 		}
 
-		$data = json_decode( wp_remote_retrieve_body( $response ) );
-		// Giữ cache 6 tiếng để tránh gọi API GitHub quá thường xuyên (giới hạn 60 lần/giờ cho repo public).
-		set_transient( 'gso_latest_release', $data, 6 * HOUR_IN_SECONDS );
+		$info['connected']        = true;
+		$info['remote_tag']       = $release->tag_name;
+		$info['remote_version']   = ltrim( $release->tag_name, 'v' );
+		$info['has_zip_asset']    = (bool) self::get_zip_asset_url( $release );
+		$info['update_available'] = $info['has_zip_asset'] && version_compare( $info['remote_version'], GSO_VERSION, '>' );
 
-		return $data;
+		return $info;
 	}
 
 	public function check_for_update( $transient ) {
@@ -79,7 +129,7 @@ class GSO_Updater {
 			return $transient;
 		}
 
-		$package_url = $this->get_zip_asset_url( $release );
+		$package_url = self::get_zip_asset_url( $release );
 		if ( ! $package_url ) {
 			return $transient; // Chưa có file .zip đính kèm trong release, không đề nghị cập nhật.
 		}
@@ -121,7 +171,7 @@ class GSO_Updater {
 		$info->sections       = array(
 			'description' => ! empty( $release->body ) ? wpautop( esc_html( $release->body ) ) : 'Xem chi tiết trên GitHub.',
 		);
-		$package_url = $this->get_zip_asset_url( $release );
+		$package_url = self::get_zip_asset_url( $release );
 		if ( $package_url ) {
 			$info->download_link = $package_url;
 		}
