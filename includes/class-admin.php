@@ -1,0 +1,250 @@
+<?php
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class GSO_Admin {
+
+	public function __construct() {
+		add_action( 'admin_menu', array( $this, 'add_menu' ) );
+		add_action( 'admin_init', array( $this, 'register_settings' ) );
+		add_action( 'admin_post_gso_purge_cache', array( $this, 'handle_purge_cache' ) );
+		add_action( 'admin_post_gso_db_cleanup', array( $this, 'handle_db_cleanup' ) );
+		add_action( 'admin_bar_menu', array( $this, 'add_admin_bar_button' ), 100 );
+	}
+
+	public function add_menu() {
+		add_options_page(
+			'Gatiki Speed Optimizer',
+			'Gatiki Speed',
+			'manage_options',
+			'gatiki-speed-optimizer',
+			array( $this, 'render_settings_page' )
+		);
+	}
+
+	public function register_settings() {
+		register_setting( 'gso_options_group', 'gso_options', array( $this, 'sanitize_options' ) );
+	}
+
+	public function sanitize_options( $input ) {
+		$output = gso_default_options();
+		$output['page_cache_enabled']     = ! empty( $input['page_cache_enabled'] ) ? 1 : 0;
+		$output['page_cache_ttl']         = isset( $input['page_cache_ttl'] ) ? max( 60, (int) $input['page_cache_ttl'] ) : 3600;
+		$output['browser_cache_htaccess'] = ! empty( $input['browser_cache_htaccess'] ) ? 1 : 0;
+		$output['enable_gzip']            = ! empty( $input['enable_gzip'] ) ? 1 : 0;
+		$output['disable_emojis']         = ! empty( $input['disable_emojis'] ) ? 1 : 0;
+		$output['limit_heartbeat']        = ! empty( $input['limit_heartbeat'] ) ? 1 : 0;
+		$output['limit_post_revisions']   = ! empty( $input['limit_post_revisions'] ) ? 1 : 0;
+		$output['max_post_revisions']     = isset( $input['max_post_revisions'] ) ? max( 1, (int) $input['max_post_revisions'] ) : 5;
+		$output['clean_head']             = ! empty( $input['clean_head'] ) ? 1 : 0;
+		$output['disable_xmlrpc']         = ! empty( $input['disable_xmlrpc'] ) ? 1 : 0;
+		$output['preconnect_domains']     = isset( $input['preconnect_domains'] ) ? sanitize_textarea_field( $input['preconnect_domains'] ) : '';
+
+		self::sync_htaccess( $output['browser_cache_htaccess'], $output['enable_gzip'] );
+
+		GSO_Page_Cache::clear_all();
+
+		return $output;
+	}
+
+	/**
+	 * Chèn/Gỡ khối cache-header cho file tĩnh trong .htaccess, có đánh dấu rõ
+	 * ràng (BEGIN/END) để không đụng tới phần cấu hình khác của WordPress.
+	 * Public static để activation hook trong file chính gọi được luôn, áp dụng
+	 * đúng giá trị mặc định ngay khi kích hoạt plugin, không cần đợi bạn bấm Lưu.
+	 */
+	public static function sync_htaccess( $expires_enabled = null, $gzip_enabled = null ) {
+		if ( null === $expires_enabled || null === $gzip_enabled ) {
+			$options         = gso_get_options();
+			$expires_enabled = $options['browser_cache_htaccess'];
+			$gzip_enabled    = $options['enable_gzip'];
+		}
+		if ( ! function_exists( 'get_home_path' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/misc.php';
+		}
+		$htaccess_file = get_home_path() . '.htaccess';
+		if ( ! file_exists( $htaccess_file ) || ! is_writable( $htaccess_file ) ) {
+			return;
+		}
+
+		$marker = 'Gatiki Speed Optimizer';
+		$rules  = array();
+
+		if ( $expires_enabled ) {
+			$rules = array_merge( $rules, array(
+				'<IfModule mod_expires.c>',
+				'ExpiresActive On',
+				'ExpiresByType image/jpg "access plus 1 year"',
+				'ExpiresByType image/jpeg "access plus 1 year"',
+				'ExpiresByType image/png "access plus 1 year"',
+				'ExpiresByType image/webp "access plus 1 year"',
+				'ExpiresByType image/svg+xml "access plus 1 year"',
+				'ExpiresByType text/css "access plus 1 month"',
+				'ExpiresByType application/javascript "access plus 1 month"',
+				'ExpiresByType font/woff2 "access plus 1 year"',
+				'</IfModule>',
+			) );
+		}
+
+		if ( $gzip_enabled ) {
+			$rules = array_merge( $rules, array(
+				'<IfModule mod_deflate.c>',
+				'AddOutputFilterByType DEFLATE text/html text/plain text/xml text/css text/javascript',
+				'AddOutputFilterByType DEFLATE application/javascript application/x-javascript application/json',
+				'AddOutputFilterByType DEFLATE font/woff font/woff2 image/svg+xml',
+				'</IfModule>',
+			) );
+		}
+
+		// insert_with_markers với mảng rỗng sẽ tự gỡ khối đánh dấu cũ (nếu có).
+		insert_with_markers( $htaccess_file, $marker, $rules );
+	}
+
+	public function add_admin_bar_button( $wp_admin_bar ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$wp_admin_bar->add_node( array(
+			'id'    => 'gso-purge-cache',
+			'title' => 'Xoá Gatiki Cache',
+			'href'  => wp_nonce_url( admin_url( 'admin-post.php?action=gso_purge_cache' ), 'gso_purge_cache' ),
+		) );
+	}
+
+	public function handle_purge_cache() {
+		check_admin_referer( 'gso_purge_cache' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( 'Không đủ quyền.' );
+		}
+		GSO_Page_Cache::clear_all();
+		wp_remote_get( home_url( '/' ), array( 'blocking' => false, 'timeout' => 1, 'sslverify' => false ) );
+		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
+	}
+
+	public function handle_db_cleanup() {
+		check_admin_referer( 'gso_db_cleanup' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( 'Không đủ quyền.' );
+		}
+
+		global $wpdb;
+		// Xoá revision bài viết.
+		$revision_ids = $wpdb->get_col( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'revision'" );
+		foreach ( $revision_ids as $id ) {
+			wp_delete_post_revision( $id );
+		}
+		// Xoá bình luận spam/trash.
+		$wpdb->query( "DELETE FROM {$wpdb->comments} WHERE comment_approved = 'spam' OR comment_approved = 'trash'" );
+		// Xoá transient hết hạn.
+		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '\\_transient\\_timeout\\_%' AND option_value < UNIX_TIMESTAMP()" );
+		$wpdb->query( "DELETE a FROM {$wpdb->options} a WHERE a.option_name LIKE '\\_transient\\_%' AND a.option_name NOT LIKE '\\_transient\\_timeout\\_%' AND NOT EXISTS (SELECT 1 FROM {$wpdb->options} b WHERE b.option_name = CONCAT('_transient_timeout_', SUBSTRING(a.option_name, 12)))" );
+
+		set_transient( 'gso_db_cleanup_done', count( $revision_ids ), 60 );
+		wp_safe_redirect( add_query_arg( 'gso_cleaned', '1', wp_get_referer() ? wp_get_referer() : admin_url() ) );
+		exit;
+	}
+
+	public function render_settings_page() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$o = gso_get_options();
+		$cached_count = GSO_Page_Cache::count_cached_files();
+		?>
+		<div class="wrap">
+			<h1>Gatiki Speed Optimizer</h1>
+			<p>Plugin tối ưu tốc độ gọn nhẹ. Để tránh lặp lại sự cố từng gặp với LiteSpeed Cache (gộp JS làm hỏng Tutor LMS), plugin này <strong>không</strong> đụng vào việc gộp/nén/trì hoãn JS-CSS của theme hay plugin khác.</p>
+
+			<?php if ( isset( $_GET['settings-updated'] ) ) : ?>
+				<div class="notice notice-success"><p>Đã lưu cài đặt và xoá cache cũ.</p></div>
+			<?php endif; ?>
+			<?php if ( isset( $_GET['gso_cleaned'] ) ) : ?>
+				<div class="notice notice-success"><p>Đã dọn database xong.</p></div>
+			<?php endif; ?>
+
+			<h2>Trạng thái cache</h2>
+			<p>Đang lưu <strong><?php echo esc_html( $cached_count ); ?></strong> trang trong cache.
+				<a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=gso_purge_cache' ), 'gso_purge_cache' ) ); ?>">Xoá cache ngay</a>
+			</p>
+
+			<form method="post" action="options.php">
+				<?php settings_fields( 'gso_options_group' ); ?>
+				<table class="form-table">
+					<tr>
+						<th scope="row">Cache toàn trang</th>
+						<td>
+							<label><input type="checkbox" name="gso_options[page_cache_enabled]" value="1" <?php checked( $o['page_cache_enabled'], 1 ); ?> /> Bật cache HTML cho khách chưa đăng nhập</label>
+							<p class="description">Tự động bỏ qua trang giỏ hàng, thanh toán, tài khoản và mọi khách đã đăng nhập.</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Thời gian cache (giây)</th>
+						<td>
+							<input type="number" min="60" step="60" name="gso_options[page_cache_ttl]" value="<?php echo esc_attr( $o['page_cache_ttl'] ); ?>" class="small-text" />
+							<p class="description">Sau thời gian này trang sẽ tự tạo lại bản cache mới. Mặc định 3600 (1 giờ).</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Cache header cho file tĩnh</th>
+						<td>
+							<label><input type="checkbox" name="gso_options[browser_cache_htaccess]" value="1" <?php checked( $o['browser_cache_htaccess'], 1 ); ?> /> Thêm quy tắc "Expires" vào .htaccess cho ảnh/CSS/JS/font</label>
+							<p class="description">Yêu cầu Apache/LiteSpeed server hỗ trợ mod_expires (hầu hết hosting đều có). File .htaccess sẽ được tự sao lưu phần thêm vào trong khối đánh dấu riêng, dễ gỡ bỏ.</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Nén GZIP</th>
+						<td>
+							<label><input type="checkbox" name="gso_options[enable_gzip]" value="1" <?php checked( $o['enable_gzip'], 1 ); ?> /> Nén HTML/CSS/JS/JSON trước khi gửi cho trình duyệt (qua .htaccess)</label>
+							<p class="description">Giảm dung lượng truyền tải, trang tải nhanh hơn đáng kể trên mạng chậm. Yêu cầu mod_deflate (hầu hết hosting đều có).</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Dọn bớt &lt;head&gt;</th>
+						<td><label><input type="checkbox" name="gso_options[clean_head]" value="1" <?php checked( $o['clean_head'], 1 ); ?> /> Gỡ các link RSD/wlwmanifest/shortlink/REST API và số phiên bản WordPress khỏi mã nguồn trang</label></td>
+					</tr>
+					<tr>
+						<th scope="row">Preconnect domain ngoài</th>
+						<td>
+							<textarea name="gso_options[preconnect_domains]" rows="3" class="large-text code"><?php echo esc_textarea( $o['preconnect_domains'] ); ?></textarea>
+							<p class="description">Mỗi dòng 1 domain (ví dụ font, CDN) mà site có gọi tới — giúp trình duyệt kết nối trước, giảm độ trễ khi tải các tài nguyên đó.</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Tắt XML-RPC</th>
+						<td>
+							<label><input type="checkbox" name="gso_options[disable_xmlrpc]" value="1" <?php checked( $o['disable_xmlrpc'], 1 ); ?> /> Chặn xmlrpc.php</label>
+							<p class="description">Giảm traffic rác từ bot dò quét/pingback spam. Chỉ bật nếu bạn chắc chắn không dùng app di động WordPress hay dịch vụ ngoài nào cần xmlrpc.</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Tắt emoji script</th>
+						<td><label><input type="checkbox" name="gso_options[disable_emojis]" value="1" <?php checked( $o['disable_emojis'], 1 ); ?> /> Gỡ script/style emoji WordPress tự tải trên mọi trang</label></td>
+					</tr>
+					<tr>
+						<th scope="row">Giảm tải Heartbeat API</th>
+						<td><label><input type="checkbox" name="gso_options[limit_heartbeat]" value="1" <?php checked( $o['limit_heartbeat'], 1 ); ?> /> Tắt ở trang khách xem, giãn tần suất trong wp-admin</label></td>
+					</tr>
+					<tr>
+						<th scope="row">Giới hạn số bản revision</th>
+						<td>
+							<label><input type="checkbox" name="gso_options[limit_post_revisions]" value="1" <?php checked( $o['limit_post_revisions'], 1 ); ?> /> Giữ tối đa
+								<input type="number" min="1" name="gso_options[max_post_revisions]" value="<?php echo esc_attr( $o['max_post_revisions'] ); ?>" class="small-text" /> bản mỗi bài</label>
+						</td>
+					</tr>
+				</table>
+				<?php submit_button( 'Lưu cài đặt' ); ?>
+			</form>
+
+			<h2>Dọn database</h2>
+			<p>Xoá revision cũ, bình luận spam/thùng rác và transient hết hạn.</p>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<?php wp_nonce_field( 'gso_db_cleanup' ); ?>
+				<input type="hidden" name="action" value="gso_db_cleanup" />
+				<?php submit_button( 'Dọn database ngay', 'secondary' ); ?>
+			</form>
+		</div>
+		<?php
+	}
+}
